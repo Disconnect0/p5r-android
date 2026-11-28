@@ -141,6 +141,7 @@ bool is_xclipse();
 bool is_radv();
 bool is_radv_xclipse();
 bool is_mali();
+bool is_mali_legacy_driver();
 bool is_adreno();
 bool is_adreno_8xx();
 bool is_powervr();
