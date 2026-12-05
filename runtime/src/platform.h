@@ -1,6 +1,7 @@
 // What the runtime needs from the host OS. platform_win.cpp and platform_android.cpp implement it.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -144,13 +145,22 @@ bool headless();
 // there, the present (nvn_queue.cpp) and the vsync event (hle_vi.cpp) waiting until the window is back, so the game
 // uses no CPU and Android does not kill it for "excessive cpu". NX_RUN_IN_BACKGROUND=1: run on. Always false on PC,
 // where a minimized window keeps running.
-inline bool hold_in_background() {
-#if defined(__ANDROID__)
-    static const bool run_on = [] {
+inline std::atomic<bool>& run_in_background_flag() {
+    static std::atomic<bool> run_on{[] {
         const char* e = std::getenv("NX_RUN_IN_BACKGROUND");
         return e && e[0] == '1';
-    }();
-    return !run_on && !headless() && window_minimized();
+    }()};
+    return run_on;
+}
+inline void refresh_background_policy() {
+#if defined(__ANDROID__)
+    const char* e = std::getenv("NX_RUN_IN_BACKGROUND");
+    run_in_background_flag().store(e && e[0] == '1', std::memory_order_relaxed);
+#endif
+}
+inline bool hold_in_background() {
+#if defined(__ANDROID__)
+    return !run_in_background_flag().load(std::memory_order_relaxed) && !headless() && window_minimized();
 #else
     return false;
 #endif

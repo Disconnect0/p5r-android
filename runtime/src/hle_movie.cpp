@@ -589,6 +589,16 @@ void DecoderGetOutputFormat(CPU& c) {
 void movie_pump_thread(CPU& c) {
     log("movie: pump thread running");
     for (;;) {
+        if (plat::hold_in_background()) {
+            while (plat::hold_in_background()) plat::sleep_ns(50'000'000);
+            std::lock_guard lk(g_lock);
+            const uint64_t now = plat::monotonic_ns();
+            for (auto& [id, d] : g_decoders) {
+                if (d->last_sent_ns) d->last_sent_ns = now;
+                if (d->win_from_ns) d->win_from_ns = now;
+            }
+            continue;
+        }
         std::vector<uint64_t> events;
         bool dump = false;
         {

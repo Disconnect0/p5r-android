@@ -1496,11 +1496,52 @@ void nx::plat::rumble(float strength) {
     if (strength > 0.0f) std::call_once(started, [] { nx::plat::start_thread(rumble_thread, nullptr, 256u << 10); });
 }
 
+// RAII JNI attachment + local frame guard so Android native threads never leak refs or return attached to ART.
+struct JniScope {
+    JavaVM* vm = nullptr;
+    JNIEnv* env = nullptr;
+    bool attached = false;
+    bool frame = false;
+
+    explicit JniScope(android_app* app, jint local_cap = 16) {
+        if (!app || !app->activity || !app->activity->vm) return;
+        vm = app->activity->vm;
+        const jint status = vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+        if (status == JNI_EDETACHED) {
+            if (vm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+                env = nullptr;
+                return;
+            }
+            attached = true;
+        } else if (status != JNI_OK) {
+            env = nullptr;
+            return;
+        }
+        if (env && env->PushLocalFrame(local_cap) == 0) {
+            frame = true;
+        } else {
+            if (env && env->ExceptionCheck()) env->ExceptionClear();
+            env = nullptr;
+        }
+    }
+
+    ~JniScope() {
+        if (frame && env) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            env->PopLocalFrame(nullptr);
+        }
+        if (attached && vm) vm->DetachCurrentThread();
+    }
+
+    JniScope(const JniScope&) = delete;
+    JniScope& operator=(const JniScope&) = delete;
+};
+
 // All-files access (Android 11+): needed to read Internal storage/<game title>. Asks for it by opening the system page.
 static bool has_all_files_access(android_app* app) {
-    if (!app || !app->activity || !app->activity->vm) return true;
-    JNIEnv* env = nullptr;
-    if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return true;
+    JniScope jni(app, 8);
+    if (!jni.env) return true;
+    JNIEnv* env = jni.env;
     jclass envc = env->FindClass("android/os/Environment");
     if (!envc) { if (env->ExceptionCheck()) env->ExceptionClear(); return true; }
     jmethodID m = env->GetStaticMethodID(envc, "isExternalStorageManager", "()Z");
@@ -1510,9 +1551,9 @@ static bool has_all_files_access(android_app* app) {
 }
 
 static void request_all_files_access(android_app* app) {
-    if (!app || !app->activity || !app->activity->vm) return;
-    JNIEnv* env = nullptr;
-    if (app->activity->vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env) return;
+    JniScope jni(app, 16);
+    if (!jni.env) return;
+    JNIEnv* env = jni.env;
     // The installed package (a test build may be renamed: android/build_apk.ps1 -TestPackage).
     jclass actc = env->GetObjectClass(app->activity->clazz);
     if (!actc) { if (env->ExceptionCheck()) env->ExceptionClear(); return; }
@@ -1555,21 +1596,39 @@ static bool game_file_missing() {
 // window is there, so the app is in front: Android does not let an app in the background start an activity (the
 // restore after a kill in the background happens there: the activity waits, without a window, to be shown).
 static void open_home_screen(android_app* app) {
-    JNIEnv* env = nullptr;
-    if (app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK && env) {
-        jobject act = app->activity->clazz;
-        jclass actc = env->GetObjectClass(act);
-        jobject pm = env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageManager",
-                                                                 "()Landroid/content/pm/PackageManager;"));
-        jobject pkg = env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageName", "()Ljava/lang/String;"));
-        jobject intent = pm && pkg ? env->CallObjectMethod(pm, env->GetMethodID(env->GetObjectClass(pm),
-                                         "getLaunchIntentForPackage", "(Ljava/lang/String;)Landroid/content/Intent;"), pkg)
-                                   : nullptr;
-        if (env->ExceptionCheck()) env->ExceptionClear(), intent = nullptr;
-        if (intent) env->CallVoidMethod(act, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
-        if (env->ExceptionCheck()) env->ExceptionClear();
-        nx::log("android: no game file handed over (the game was restored without its home screen): %s",
-                intent ? "back to the home screen" : "no launcher activity found, finishing");
+    {
+        JniScope jni(app, 16);
+        if (jni.env) {
+            JNIEnv* env = jni.env;
+            jobject act = app->activity->clazz;
+            jclass actc = env->GetObjectClass(act);
+            jobject pm = actc ? env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageManager",
+                                                                            "()Landroid/content/pm/PackageManager;"))
+                              : nullptr;
+            jobject pkg = actc ? env->CallObjectMethod(act, env->GetMethodID(actc, "getPackageName", "()Ljava/lang/String;"))
+                               : nullptr;
+            jclass pmc = pm ? env->GetObjectClass(pm) : nullptr;
+            jobject intent = pmc && pkg
+                                 ? env->CallObjectMethod(pm, env->GetMethodID(pmc, "getLaunchIntentForPackage",
+                                                                              "(Ljava/lang/String;)Landroid/content/Intent;"),
+                                                         pkg)
+                                 : nullptr;
+            if (env->ExceptionCheck()) env->ExceptionClear(), intent = nullptr;
+            if (intent) {
+                // Reuse/clear back to the existing Launcher if it is already in the restored task stack.
+                if (jclass intentc = env->GetObjectClass(intent)) {
+                    if (jmethodID add_flags = env->GetMethodID(intentc, "addFlags", "(I)Landroid/content/Intent;")) {
+                        constexpr jint kClearTopSingleTop = 0x24000000;  // FLAG_ACTIVITY_CLEAR_TOP | FLAG_ACTIVITY_SINGLE_TOP
+                        env->CallObjectMethod(intent, add_flags, kClearTopSingleTop);
+                    }
+                }
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                env->CallVoidMethod(act, env->GetMethodID(actc, "startActivity", "(Landroid/content/Intent;)V"), intent);
+            }
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            nx::log("android: no game file handed over (the game was restored without its home screen): %s",
+                    intent ? "back to the home screen" : "no launcher activity found, finishing");
+        }
     }
     ANativeActivity_finish(app->activity);
 }
@@ -1656,6 +1715,7 @@ extern "C" void android_main(android_app* app) {
             unsetenv("NX_HANDHELD");
         else
             setenv("NX_HANDHELD", "1", 0);
+        refresh_background_policy();
     }
     // The heap (scudo) zero-fills every allocation and gives freed pages back at once by default: in the replay, a
     // memset under each allocation and madvise churn (docs/nvn/android-perf/PLAN.md, phase 2). NX_MALLOC_TUNE=0: as
