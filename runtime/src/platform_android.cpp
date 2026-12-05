@@ -1695,6 +1695,7 @@ extern "C" void android_main(android_app* app) {
         unsetenv("NX_COLOR_PROFILE");
         unsetenv("NX_ASYNC_PIPELINES");
         unsetenv("NX_WORKER_CPUS");
+        unsetenv("NX_RUN_IN_BACKGROUND");
         setenv("NX_WORKER_LITTLE", "0", 1);
         setenv("NX_OCCL", "0", 1);
         std::ifstream f(g_root + "/config.txt");

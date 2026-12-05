@@ -794,6 +794,13 @@ public class Launcher extends Activity {
                 "Disabled renders all objects; enabled skips drawing objects hidden behind other geometry to reduce CPU draw overhead in dense scenes.",
                 new String[] {"0", "1"},
                 new String[] {"NO", "SÍ"},
+                new String[] {"OFF", "ON"}, 0, false));
+        options.add(new Option(TAB_PERFORMANCE, "NX_RUN_IN_BACKGROUND",
+                "Ejecutar en segundo plano", "Run in Background",
+                "Desactivado pausa el juego al minimizar para ahorrar batería y evitar cierres de Android; activado lo mantiene corriendo",
+                "Off pauses the game when backgrounded to save battery and avoid Android kills; on keeps it running",
+                new String[] {"0", "1"},
+                new String[] {"NO", "SÍ"},
                 new String[] {"OFF", "ON"}, 0, false));        
         options.add(new Option(TAB_PERFORMANCE, "GRAPHICS",
                 "Calidad de texturas", "Texture Quality",
