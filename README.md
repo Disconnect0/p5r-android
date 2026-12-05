@@ -1,8 +1,5 @@
 # Persona 5 Royal for Android (native port)
 
-> [!WARNING]
-> **Maintenance of this port has been stopped.** This repository is no longer actively maintained.
-
 An Android app that runs **your own copy** of Persona 5 Royal (Nintendo Switch, version 1.0.0) natively on an arm64
 phone or tablet. The Switch's operating system services, its audio, video and input, and NVN (the Switch's graphics
 API) are reimplemented on Android, with Vulkan for the graphics. The game's own code runs directly on the phone's CPU:
@@ -125,9 +122,6 @@ adb logcat -s p5r:V > p5r-log.txt
 the report needs.
 
 ## En español
-
-> [!WARNING]
-> **Se ha detenido el mantenimiento de este port.** Este repositorio ya no recibe mantenimiento activo.
 
 Una app de Android que ejecuta **tu propia copia** de Persona 5 Royal (Switch, versión 1.0.0) de forma nativa en un
 móvil o tablet arm64. **No hace falta PC.** El APK no lleva nada del juego: lo lee de tu propio archivo.
