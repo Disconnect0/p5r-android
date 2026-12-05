@@ -531,8 +531,8 @@ int read_sixaxis_states(uint64_t out, int32_t requested, SixAxisState* newest = 
         const size_t index = (g_sixaxis_head + kSixAxisRingSize - 1 - i) % kSixAxisRingSize;
         write_sixaxis_state(out + i * sizeof(SixAxisState), g_sixaxis_ring[index]);
     }
-    g_sixaxis_head = (g_sixaxis_head + kSixAxisRingSize - count) % kSixAxisRingSize;
-    g_sixaxis_count -= count;
+    g_sixaxis_head = 0;
+    g_sixaxis_count = 0;
     return int(count);
 }
 
