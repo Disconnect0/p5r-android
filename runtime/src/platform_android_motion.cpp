@@ -80,7 +80,8 @@ ASensorManager* sensor_manager_for_activity(android_app* app) {
 int display_rotation() {
     const int64_t now = int64_t(monotonic_ns());
     if (g_cached_rotation >= 0 && now - g_rotation_read_ns < kRotationCacheNs) return g_cached_rotation;
-    if (!g_motion_app || !g_motion_app->activity || !g_motion_app->activity->vm) return 0;
+    if (!g_motion_app || !g_motion_app->activity || !g_motion_app->activity->vm || !g_motion_app->activity->clazz)
+        return 0;
 
     bool attached = false;
     JNIEnv* env = attach_jni_thread(g_motion_app->activity->vm, attached);

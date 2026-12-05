@@ -639,10 +639,6 @@ void sixaxis_motion_sensor_event(bool gyro, float x, float y, float z, int64_t t
         device_gyro[2] - g_gyro_bias[2]
     };
     map_to_screen(corrected[0], corrected[1], corrected[2], g_sensor_rotation, screen);
-    if (std::abs(screen[2]) > 2.0f) {
-        g_quiet_until_ns = timestamp_ns + 250'000'000;
-        return;
-    }
 
     int64_t delta_time = g_last_gyro_sample_ns ? timestamp_ns - g_last_gyro_sample_ns : 5'000'000;
     if (delta_time <= 0 || delta_time > 100'000'000) delta_time = 5'000'000;
