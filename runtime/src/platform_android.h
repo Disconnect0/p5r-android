@@ -13,5 +13,7 @@ void show_toast(const char* msg);                  // platform_android.cpp: shor
 // platform_android.cpp: the input device the player's buttons and sticks came from (rumble goes to its motors when it
 // is an external controller that has some).
 void note_controller(int32_t device_id);
+void motion_sensor_set_running(android_app* app, bool running);
+void motion_sensor_process_events();
 
 }  // namespace nx::plat

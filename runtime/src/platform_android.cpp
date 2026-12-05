@@ -1056,14 +1056,17 @@ void on_cmd(android_app* app, int32_t cmd) {
             break;
         case APP_CMD_PAUSE:  // home, app switcher, screen off: the game holds (no window), so does its sound
             audio_pause(true);
+            motion_sensor_set_running(app, false);
             nx::nvn::pipeline_cache_save();
             break;
         case APP_CMD_STOP:
         case APP_CMD_DESTROY:
+            motion_sensor_set_running(app, false);
             nx::nvn::pipeline_cache_save();
             break;
         case APP_CMD_RESUME:
             audio_pause(false);
+            motion_sensor_set_running(app, true);
             break;
     }
 }
@@ -1642,9 +1645,14 @@ extern "C" void android_main(android_app* app) {
     static bool started = false;
     for (;;) {
         int events;
-        android_poll_source* src;
-        while (ALooper_pollOnce(started ? 16 : 50, nullptr, &events, reinterpret_cast<void**>(&src)) >= 0) {
-            if (src) src->process(app, src);
+        int ident;
+        android_poll_source* src = nullptr;
+        while (true) {
+            src = nullptr;
+            ident = ALooper_pollOnce(started ? 16 : 50, nullptr, &events, reinterpret_cast<void**>(&src));
+            if (ident < 0) break;
+            if (ident == LOOPER_ID_USER) motion_sensor_process_events();
+            else if (src) src->process(app, src);
             if (app->destroyRequested) _exit(0);
         }
         if (!started && g_window) {

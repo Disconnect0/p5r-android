@@ -902,6 +902,20 @@ public class Launcher extends Activity {
                 new String[] {"0", "1"},
                 new String[] {"NINTENDO", "XBOX / PC"},
                 new String[] {"NINTENDO", "XBOX / PC"}, 0, false));
+        options.add(new Option(TAB_CONTROLS, "NX_MOTION",
+                "Apuntado por movimiento", "Motion Aiming",
+                "Usa el giroscopio del dispositivo cuando esté disponible",
+                "Use the device gyroscope when available",
+                new String[] {"0", "1"},
+                new String[] {"NO", "SÍ"},
+                new String[] {"OFF", "ON"}, 1, false));
+        options.add(new Option(TAB_CONTROLS, "NX_MOTION_FRAME",
+                "Orientación del giroscopio", "Gyroscope Orientation",
+                "Pantalla para uso portátil; mando para sostener el teléfono vertical",
+                "Screen for handheld use; controller for holding the phone upright",
+                new String[] {"screen", "controller"},
+                new String[] {"PANTALLA", "MANDO"},
+                new String[] {"SCREEN", "CONTROLLER"}, 0, false));
     }
 
     // ---- UI construction (Direction A: P5 Pause / Calling Card) ----
@@ -1276,7 +1290,8 @@ public class Launcher extends Activity {
 
         for (Option o : options) {
             if (o.tab != TAB_CONTROLS || "NX_TOUCH_SHOW".equals(o.key)) continue;
-            int sub = "NX_GAMEPAD_LAYOUT".equals(o.key) ? 1 : 0;
+            int sub = ("NX_GAMEPAD_LAYOUT".equals(o.key) || "NX_MOTION".equals(o.key)
+                    || "NX_MOTION_FRAME".equals(o.key)) ? 1 : 0;
             int b = list.getChildCount();
             addOptionRow(list, o);
             tagSubTabFrom(list, b, sub);

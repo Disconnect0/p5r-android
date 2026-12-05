@@ -99,10 +99,10 @@ El ecosistema Android cuenta con docenas de combinaciones de controladores Vulka
 - **Problema:** Minijuegos como los Dardos en Kichijoji requieren mover la consola para apuntar al tablero. Si la llamada `GetSixAxisSensorStates` devuelve 0 estados, el juego asume que no hay sensor conectado y bloquea el minijuego.
 - **Solución:**
   1. `GetSixAxisSensorHandles` debe devolver handle válido (`count = 1`).
-  2. `GetSixAxisSensorStates` debe retornar `count = 1` y rellenar la estructura de `0x5c` bytes con:
+  2. `GetSixAxisSensorStates` debe retornar al menos un estado y rellenar cada estructura de `0x60` bytes (incluido el `reserved` final) con:
      - Vector de aceleración de gravedad `(0, -1.0f, 0)`.
      - Matriz de orientación de identidad.
-     - Velocidad angular (`angularVelocity`) e integración en tiempo (`angle`) conectadas al stick derecho o arrastre táctil de la cámara. Esto permite apuntar con total precisión en el minijuego de dardos incluso en dispositivos sin giroscopio físico.
+     - Datos del giroscopio y acelerómetro del dispositivo cuando estén activos; el stick derecho o el arrastre táctil de la cámara siguen disponibles como fallback en dispositivos sin sensores o con el movimiento desactivado.
 
 ---
 

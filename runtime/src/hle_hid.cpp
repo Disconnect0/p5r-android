@@ -5,7 +5,9 @@
 #include <atomic>
 #include <deque>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <string>
@@ -15,6 +17,7 @@
 
 #include "ipc.h"
 #include "platform.h"
+#include "sixaxis_motion.h"
 
 namespace nx {
 
@@ -351,50 +354,208 @@ void GetTouchScreenState(CPU& c) {
     st<int32_t>(c.x[0] + 8, 0);
 }
 
-void populate_sixaxis(uint64_t s) {
-    for (uint64_t k = 0; k < 0x5c; k += 4) st<uint32_t>(s + k, 0);
-    st<int64_t>(s, 16666666);           // deltaTime: ~16.6ms
-    st<int64_t>(s + 8, int64_t(g_sampling));
-    // Acceleration: 1G downwards on Y axis (rest state)
-    st<float>(s + 0x10, 0.0f);          // acc.x
-    st<float>(s + 0x14, -1.0f);         // acc.y (-1G)
-    st<float>(s + 0x18, 0.0f);          // acc.z
+struct SixAxisState {
+    int64_t delta_time;
+    int64_t sampling_number;
+    float accel[3];
+    float gyro[3];
+    float angle[3];
+    float dir[3][3];
+    uint32_t attributes;
+    uint32_t reserved;
+};
+static_assert(sizeof(SixAxisState) == 0x60);
 
-    // Read current right-stick / gyro inputs to simulate motion aiming (e.g. Darts minigame)
-    PadState p{};
-    read_pad(p);
-    float rx = float(p.rx) / float(kStickMax);
-    float ry = float(p.ry) / float(kStickMax);
+uint64_t g_sixaxis_sampling = 0;
 
-    static float angle_x = 0.0f, angle_y = 0.0f;
-    static uint64_t last_time = 0;
-    uint64_t now = monotonic_ns();
-    float dt = (last_time && now > last_time) ? float(now - last_time) * 1e-9f : 0.016f;
-    if (dt > 0.1f) dt = 0.016f;
-    last_time = now;
+class MotionSource {
+public:
+    virtual ~MotionSource() = default;
+    virtual SixAxisState next() = 0;
+};
 
-    float ang_vel_x = rx * 3.14159f;   // rad/s
-    float ang_vel_y = ry * 3.14159f;
-    angle_x = std::clamp(angle_x + ang_vel_x * dt, -1.57f, 1.57f);
-    angle_y = std::clamp(angle_y + ang_vel_y * dt, -1.57f, 1.57f);
-    if (std::abs(rx) < 0.05f) angle_x *= 0.95f;
-    if (std::abs(ry) < 0.05f) angle_y *= 0.95f;
+class StickMotionSource final : public MotionSource {
+public:
+    SixAxisState next() override {
+        SixAxisState state{};
+        state.delta_time = 16666666;
+        state.sampling_number = int64_t(++g_sixaxis_sampling);
+        state.accel[1] = -1.0f;
 
-    st<float>(s + 0x1c, ang_vel_x);     // angularVelocity.x
-    st<float>(s + 0x20, ang_vel_y);     // angularVelocity.y
-    st<float>(s + 0x24, 0.0f);          // angularVelocity.z
+        PadState p{};
+        read_pad(p);
+        float rx = float(p.rx) / float(kStickMax);
+        float ry = float(p.ry) / float(kStickMax);
 
-    st<float>(s + 0x28, angle_x);       // angle.x
-    st<float>(s + 0x2c, angle_y);       // angle.y
-    st<float>(s + 0x30, 0.0f);          // angle.z
+        uint64_t now = monotonic_ns();
+        float dt = (last_time_ && now > last_time_) ? float(now - last_time_) * 1e-9f : 0.016f;
+        if (dt > 0.1f) dt = 0.016f;
+        last_time_ = now;
 
-    // Rotation direction matrix (3x3 float matrix at 0x34..0x54)
-    st<float>(s + 0x34, 1.0f);          // direction.x = (1, 0, 0)
-    st<float>(s + 0x44, 1.0f);          // direction.y = (0, 1, 0)
-    st<float>(s + 0x54, 1.0f);          // direction.z = (0, 0, 1)
+        float ang_vel_x = rx * 3.14159f;
+        float ang_vel_y = ry * 3.14159f;
+        angle_x_ = std::clamp(angle_x_ + ang_vel_x * dt, -1.57f, 1.57f);
+        angle_y_ = std::clamp(angle_y_ + ang_vel_y * dt, -1.57f, 1.57f);
+        if (std::abs(rx) < 0.05f) angle_x_ *= 0.95f;
+        if (std::abs(ry) < 0.05f) angle_y_ *= 0.95f;
 
-    // Attributes at 0x58: bit 0 = IsConnected, bit 1 = IsInterpolated
-    st<uint32_t>(s + 0x58, 1);
+        state.gyro[0] = ang_vel_x;
+        state.gyro[1] = ang_vel_y;
+        state.angle[0] = angle_x_;
+        state.angle[1] = angle_y_;
+        state.dir[0][0] = state.dir[1][1] = state.dir[2][2] = 1.0f;
+        state.attributes = 1;
+        return state;
+    }
+
+private:
+    float angle_x_ = 0.0f;
+    float angle_y_ = 0.0f;
+    uint64_t last_time_ = 0;
+};
+
+constexpr size_t kSixAxisRingSize = 32;
+constexpr int64_t kSensorTimeoutNs = 250'000'000;
+std::mutex g_sixaxis_mutex;
+std::mutex g_sixaxis_log_mutex;
+std::array<SixAxisState, kSixAxisRingSize> g_sixaxis_ring{};
+size_t g_sixaxis_head = 0;
+size_t g_sixaxis_count = 0;
+StickMotionSource g_stick_motion;
+MotionSource& g_fallback_source = g_stick_motion;
+SixAxisState g_current_sensor_state{};
+bool g_has_sensor_state = false;
+int64_t g_last_gyro_arrival_ns = 0;
+int64_t g_last_gyro_sample_ns = 0;
+int64_t g_quiet_until_ns = 0;
+int g_sensor_rotation = -1;
+bool g_frame_initialized = false;
+bool g_controller_frame = false;
+float g_latest_accel[3] = {0.0f, -1.0f, 0.0f};
+float g_gyro_bias[3]{};
+int64_t g_bias_stable_since_ns = 0;
+float g_motion_angle[3]{};
+
+bool motion_enabled() {
+    const char* e = std::getenv("NX_MOTION");
+    return !e || std::strcmp(e, "0") != 0;
+}
+
+bool controller_frame() {
+    const char* e = std::getenv("NX_MOTION_FRAME");
+    return e && std::strcmp(e, "controller") == 0;
+}
+
+bool bias_enabled() {
+    const char* e = std::getenv("NX_MOTION_BIAS");
+    return !e || std::strcmp(e, "0") != 0;
+}
+
+void push_sixaxis_state(const SixAxisState& state) {
+    g_sixaxis_ring[g_sixaxis_head] = state;
+    g_sixaxis_head = (g_sixaxis_head + 1) % kSixAxisRingSize;
+    g_sixaxis_count = std::min(g_sixaxis_count + 1, kSixAxisRingSize);
+}
+
+void map_to_screen(float x, float y, float z, int rotation, float out[3]) {
+    switch ((rotation % 4 + 4) % 4) {
+        case 1: out[0] = -y; out[1] = x;  break;
+        case 2: out[0] = -x; out[1] = -y; break;
+        case 3: out[0] = y;  out[1] = -x; break;
+        default: out[0] = x; out[1] = y; break;
+    }
+    out[2] = z;
+}
+
+void map_to_switch_frame(const float screen[3], float out[3], bool acceleration) {
+    constexpr float kGravity = 9.80665f;
+    constexpr float kRadiansPerTurn = 6.2831853071795864769f;
+    if (controller_frame()) {
+        out[0] = screen[0];
+        out[1] = -screen[2];
+        out[2] = screen[1];
+    } else {
+        std::copy(screen, screen + 3, out);
+    }
+    if (acceleration) {
+        for (int i = 0; i < 3; ++i) out[i] = -out[i] / kGravity;
+    } else {
+        for (int i = 0; i < 3; ++i) out[i] /= kRadiansPerTurn;
+    }
+}
+
+SixAxisState neutral_sixaxis_state() {
+    SixAxisState state{};
+    state.delta_time = 16666666;
+    state.accel[1] = -1.0f;
+    state.dir[0][0] = state.dir[1][1] = state.dir[2][2] = 1.0f;
+    state.attributes = 1;
+    return state;
+}
+
+void write_sixaxis_state(uint64_t addr, const SixAxisState& state) {
+    st<int64_t>(addr, state.delta_time);
+    st<int64_t>(addr + 0x08, state.sampling_number);
+    for (int i = 0; i < 3; ++i) {
+        st<float>(addr + 0x10 + uint64_t(i) * 4, state.accel[i]);
+        st<float>(addr + 0x1c + uint64_t(i) * 4, state.gyro[i]);
+        st<float>(addr + 0x28 + uint64_t(i) * 4, state.angle[i]);
+        for (int j = 0; j < 3; ++j)
+            st<float>(addr + 0x34 + uint64_t(i * 3 + j) * 4, state.dir[i][j]);
+    }
+    st<uint32_t>(addr + 0x58, state.attributes);
+    st<uint32_t>(addr + 0x5c, state.reserved);
+}
+
+int read_sixaxis_states(uint64_t out, int32_t requested, SixAxisState* newest = nullptr) {
+    if (!out || requested <= 0) return 0;
+    std::lock_guard lock(g_sixaxis_mutex);
+    const int64_t now = int64_t(monotonic_ns());
+    const bool sensor_live = motion_enabled() && g_last_gyro_arrival_ns > 0
+        && now >= g_last_gyro_arrival_ns && now - g_last_gyro_arrival_ns <= kSensorTimeoutNs;
+    if (!sensor_live) {
+        g_sixaxis_head = 0;
+        g_sixaxis_count = 0;
+        push_sixaxis_state(g_fallback_source.next());
+    } else if (g_sixaxis_count == 0) {
+        SixAxisState held = g_has_sensor_state ? g_current_sensor_state : neutral_sixaxis_state();
+        held.delta_time = 16666666;
+        held.sampling_number = int64_t(++g_sixaxis_sampling);
+        std::fill(std::begin(held.gyro), std::end(held.gyro), 0.0f);
+        push_sixaxis_state(held);
+    }
+
+    const size_t count = std::min<size_t>(size_t(requested), g_sixaxis_count);
+    if (newest && count) *newest = g_sixaxis_ring[(g_sixaxis_head + kSixAxisRingSize - 1) % kSixAxisRingSize];
+    for (size_t i = 0; i < count; ++i) {
+        const size_t index = (g_sixaxis_head + kSixAxisRingSize - 1 - i) % kSixAxisRingSize;
+        write_sixaxis_state(out + i * sizeof(SixAxisState), g_sixaxis_ring[index]);
+    }
+    g_sixaxis_head = (g_sixaxis_head + kSixAxisRingSize - count) % kSixAxisRingSize;
+    g_sixaxis_count -= count;
+    return int(count);
+}
+
+void log_sixaxis_read(const SixAxisState& state, int32_t requested, int returned) {
+    static const bool enabled = [] {
+        const char* e = std::getenv("NX_LOG_MOTION");
+        return e && std::strcmp(e, "1") == 0;
+    }();
+    if (!enabled) return;
+    std::lock_guard lock(g_sixaxis_log_mutex);
+    static uint64_t window_start = 0;
+    static uint32_t reads = 0;
+    const uint64_t now = monotonic_ns();
+    if (!window_start) window_start = now;
+    ++reads;
+    if (now - window_start >= 1'000'000'000) {
+        log("motion: reads=%u requested=%d returned=%d sample=%lld dt=%lld accel=(%.3f,%.3f,%.3f) gyro=(%.3f,%.3f,%.3f) angle=(%.3f,%.3f,%.3f)",
+            reads, requested, returned, static_cast<long long>(state.sampling_number),
+            static_cast<long long>(state.delta_time), state.accel[0], state.accel[1], state.accel[2],
+            state.gyro[0], state.gyro[1], state.gyro[2], state.angle[0], state.angle[1], state.angle[2]);
+        window_start = now;
+        reads = 0;
+    }
 }
 
 void GetSixAxisSensorHandles(CPU& c) {
@@ -409,21 +570,100 @@ void GetSixAxisSensorHandles(CPU& c) {
 }
 
 void GetSixAxisSensorState(CPU& c) {
-    if (c.x[0]) populate_sixaxis(c.x[0]);
+    if (c.x[0]) {
+        SixAxisState state{};
+        const int returned = read_sixaxis_states(c.x[0], 1, &state);
+        if (returned > 0) log_sixaxis_read(state, 1, returned);
+    }
 }
 
 void GetSixAxisSensorStates(CPU& c) {
     uint64_t out = c.x[0];
-    int32_t count = int32_t(c.x[1]);
-    if (out && count > 0) {
-        populate_sixaxis(out);
-        c.x[0] = 1;
-    } else {
-        c.x[0] = 0;
-    }
+    int32_t requested = int32_t(c.x[1]);
+    SixAxisState state{};
+    const int returned = read_sixaxis_states(out, requested, &state);
+    if (returned > 0) log_sixaxis_read(state, requested, returned);
+    c.x[0] = uint64_t(returned);
 }
 
 }  // namespace
+
+void sixaxis_motion_sensor_event(bool gyro, float x, float y, float z, int64_t timestamp_ns, int rotation) {
+    if (!motion_enabled() || timestamp_ns <= 0) return;
+    std::lock_guard lock(g_sixaxis_mutex);
+    const bool frame = controller_frame();
+    if (g_frame_initialized && frame != g_controller_frame) {
+        std::fill(std::begin(g_motion_angle), std::end(g_motion_angle), 0.0f);
+        g_sixaxis_head = 0;
+        g_sixaxis_count = 0;
+        g_has_sensor_state = false;
+    }
+    g_controller_frame = frame;
+    g_frame_initialized = true;
+    if (g_sensor_rotation < 0) {
+        g_sensor_rotation = rotation;
+    } else if (rotation != g_sensor_rotation) {
+        g_sensor_rotation = rotation;
+        g_quiet_until_ns = timestamp_ns + 400'000'000;
+        g_sixaxis_head = 0;
+        g_sixaxis_count = 0;
+    }
+
+    if (gyro) g_last_gyro_arrival_ns = int64_t(monotonic_ns());
+    if (timestamp_ns < g_quiet_until_ns) return;
+
+    float screen[3];
+    map_to_screen(x, y, z, g_sensor_rotation, screen);
+    if (!gyro) {
+        map_to_switch_frame(screen, g_latest_accel, true);
+        return;
+    }
+
+    float device_gyro[3] = {x, y, z};
+    if (bias_enabled()) {
+        bool stable = true;
+        for (int i = 0; i < 3; ++i)
+            stable = stable && std::abs(device_gyro[i] - g_gyro_bias[i]) <= 0.06f;
+        if (!stable) {
+            g_bias_stable_since_ns = 0;
+        } else if (!g_bias_stable_since_ns) {
+            g_bias_stable_since_ns = timestamp_ns;
+        } else if (timestamp_ns - g_bias_stable_since_ns >= 1'500'000'000) {
+            for (int i = 0; i < 3; ++i)
+                g_gyro_bias[i] += 0.02f * (device_gyro[i] - g_gyro_bias[i]);
+        }
+    }
+    float corrected[3] = {
+        device_gyro[0] - g_gyro_bias[0],
+        device_gyro[1] - g_gyro_bias[1],
+        device_gyro[2] - g_gyro_bias[2]
+    };
+    map_to_screen(corrected[0], corrected[1], corrected[2], g_sensor_rotation, screen);
+    if (std::abs(screen[2]) > 2.0f) {
+        g_quiet_until_ns = timestamp_ns + 250'000'000;
+        return;
+    }
+
+    int64_t delta_time = g_last_gyro_sample_ns ? timestamp_ns - g_last_gyro_sample_ns : 5'000'000;
+    if (delta_time <= 0 || delta_time > 100'000'000) delta_time = 5'000'000;
+    g_last_gyro_sample_ns = timestamp_ns;
+
+    SixAxisState state{};
+    state.delta_time = delta_time;
+    state.sampling_number = int64_t(++g_sixaxis_sampling);
+    state.attributes = 1;
+    std::copy(std::begin(g_latest_accel), std::end(g_latest_accel), std::begin(state.accel));
+    map_to_switch_frame(screen, state.gyro, false);
+    const float dt = float(delta_time) * 1e-9f;
+    for (int i = 0; i < 3; ++i) {
+        g_motion_angle[i] += state.gyro[i] * dt;
+        state.angle[i] = g_motion_angle[i];
+    }
+    state.dir[0][0] = state.dir[1][1] = state.dir[2][2] = 1.0f;
+    g_current_sensor_state = state;
+    g_has_sensor_state = true;
+    push_sixaxis_state(state);
+}
 
 NX_HLE("_ZN2nn3hid14InitializeNpadEv", noop);
 NX_HLE("_ZN2nn3hid24SetSupportedNpadStyleSetENS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", noop);
@@ -461,6 +701,7 @@ NX_HLE("_ZN2nn3hid23GetActualVibrationValueEPNS0_14VibrationValueERKNS0_21Vibrat
 NX_HLE("_ZN2nn3hid15PermitVibrationEb", PermitVibration);
 NX_HLE("_ZN2nn3hid23GetSixAxisSensorHandlesEPNS0_19SixAxisSensorHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", GetSixAxisSensorHandles);
 NX_HLE("_ZN2nn3hid18StartSixAxisSensorERKNS0_19SixAxisSensorHandleE", noop);
+NX_HLE("_ZN2nn3hid25SetGyroscopeZeroDriftModeERKNS0_19SixAxisSensorHandleENS0_22GyroscopeZeroDriftModeE", noop);
 NX_HLE("_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_19SixAxisSensorHandleE", GetSixAxisSensorStates);
 // SDK 13 (Persona 5 Royal)
 NX_HLE("_ZN2nn3hid21InitializeTouchScreenEv", noop);
