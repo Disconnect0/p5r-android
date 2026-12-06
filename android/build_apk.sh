@@ -180,21 +180,7 @@ fi
 
 "$bt/zipalign" -f -p 4 "$out/base.apk" "$out/aligned.apk"
 
-repo_keystore="$root/android/keystore/release.keystore"
-if [ -f "$repo_keystore" ]; then
-    keystore="$repo_keystore"
-else
-    keystore="$HOME/.android/debug.keystore"
-    if [ ! -f "$keystore" ]; then
-        mkdir -p "$(dirname "$keystore")"
-        keytool -genkeypair -v -keystore "$keystore" -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-    fi
-fi
-
-"$bt/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android \
-    --out "$out/${game}.apk" "$out/aligned.apk"
-"$bt/apksigner" verify "$out/${game}.apk"
+bash "$root/android/sign_apk.sh" "$bt" "$out/aligned.apk" "$out/${game}.apk"
 
 echo "APK: $out/${game}.apk ($(du -h "$out/${game}.apk" | cut -f1))"
 

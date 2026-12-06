@@ -117,14 +117,7 @@ if [ -d "$java" ]; then
 fi
 
 "$bt/zipalign" -f -p 4 "$out/base.apk" "$out/aligned.apk"
-ks="${P5R_KEYSTORE:-$HOME/.android/debug.keystore}"
-ks_pass="${P5R_KEYSTORE_PASSWORD:-android}"
-key_alias="${P5R_KEY_ALIAS:-androiddebugkey}"
-key_pass="${P5R_KEY_PASSWORD:-$ks_pass}"
-[ -f "$ks" ] || { echo "missing keystore $ks" >&2; exit 1; }
-"$bt/apksigner" sign --ks "$ks" --ks-key-alias "$key_alias" --ks-pass "pass:$ks_pass" \
-    --key-pass "pass:$key_pass" --out "$out/$apk_name.apk" "$out/aligned.apk"
-"$bt/apksigner" verify "$out/$apk_name.apk"
+bash "$root/android/sign_apk.sh" "$bt" "$out/aligned.apk" "$out/$apk_name.apk"
 if [ "$test_shoo" = 1 ]; then
     badging="$("$bt/aapt2" dump badging "$out/$apk_name.apk")"
     actual_package="$(printf '%s\n' "$badging" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"

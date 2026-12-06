@@ -110,9 +110,68 @@ if (Test-Path $java) {
 $apk.Dispose()
 
 & "$bt\zipalign.exe" -f -p 4 "$out\base.apk" "$out\aligned.apk"
-& "$bt\apksigner.bat" sign --ks "$env:USERPROFILE\.android\debug.keystore" --ks-pass pass:android --key-pass pass:android `
-    --out "$out\$Game.apk" "$out\aligned.apk"
-if ($LASTEXITCODE) { throw "apksigner failed" }
+
+$ks = $env:P5R_KEYSTORE
+$ksPass = $env:P5R_KEYSTORE_PASSWORD
+$keyAlias = $env:P5R_KEY_ALIAS
+$keyPass = $env:P5R_KEY_PASSWORD
+if (-not $ks -and (Test-Path "$root\private\keystore.env")) {
+    foreach ($line in Get-Content "$root\private\keystore.env") {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
+        $idx = $trimmed.IndexOf("=")
+        if ($idx -lt 1) { continue }
+        $k = $trimmed.Substring(0, $idx).Trim()
+        $v = $trimmed.Substring($idx + 1).Trim().Trim('"').Trim("'")
+        switch ($k) {
+            "P5R_KEYSTORE" { if (-not $ks) { $ks = $v } }
+            "P5R_KEYSTORE_PASSWORD" { if (-not $ksPass) { $ksPass = $v } }
+            "P5R_KEY_ALIAS" { if (-not $keyAlias) { $keyAlias = $v } }
+            "P5R_KEY_PASSWORD" { if (-not $keyPass) { $keyPass = $v } }
+        }
+    }
+}
+if ($ks) {
+    if (-not [System.IO.Path]::IsPathRooted($ks)) { $ks = Join-Path $root $ks }
+    if (-not (Test-Path $ks)) { throw "missing keystore $ks" }
+    if (-not $ksPass) { $ksPass = "android" }
+    if (-not $keyPass) { $keyPass = $ksPass }
+} elseif (Test-Path "$root\android\keystore\release.keystore") {
+    $ks = "$root\android\keystore\release.keystore"
+    if (-not $ksPass) { $ksPass = "android" }
+    if (-not $keyPass) { $keyPass = $ksPass }
+} else {
+    $ks = "$env:USERPROFILE\.android\debug.keystore"
+    if (-not $ksPass) { $ksPass = "android" }
+    if (-not $keyAlias) { $keyAlias = "androiddebugkey" }
+    if (-not $keyPass) { $keyPass = $ksPass }
+}
+
+Write-Host ("Signing APK with keystore: {0}{1}" -f $ks, $(if ($keyAlias) { " (alias: $keyAlias)" } else { "" }))
+$signArgs = @(
+    "sign",
+    "--ks", $ks,
+    "--ks-pass", "env:_SIGN_KS_PASS",
+    "--key-pass", "env:_SIGN_KEY_PASS",
+    "--v1-signing-enabled", "true",
+    "--v2-signing-enabled", "true",
+    "--v3-signing-enabled", "true",
+    "--out", "$out\$Game.apk"
+)
+if ($keyAlias) { $signArgs += @("--ks-key-alias", $keyAlias) }
+$signArgs += "$out\aligned.apk"
+
+$env:_SIGN_KS_PASS = $ksPass
+$env:_SIGN_KEY_PASS = $keyPass
+try {
+    & "$bt\apksigner.bat" @signArgs
+    if ($LASTEXITCODE) { throw "apksigner failed" }
+    & "$bt\apksigner.bat" verify --print-certs "$out\$Game.apk"
+    if ($LASTEXITCODE) { throw "apksigner verify failed" }
+} finally {
+    Remove-Item Env:_SIGN_KS_PASS -ErrorAction SilentlyContinue
+    Remove-Item Env:_SIGN_KEY_PASS -ErrorAction SilentlyContinue
+}
 $size = [math]::Round((Get-Item "$out\$Game.apk").Length / 1MB, 1)
 Write-Host "APK: $out\$Game.apk ($size MB)"
 
