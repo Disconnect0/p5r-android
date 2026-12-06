@@ -1,6 +1,7 @@
 package io.github.p5rrecomp;
 
 import android.app.Activity;
+import android.app.Dialog;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
@@ -126,6 +127,7 @@ public class Launcher extends Activity {
     private boolean workerCpuExpanded = false;
     private boolean workerCpuGroupsComplete = false;
     private boolean workerCpuSelectionEdited = false;
+    private Dialog motionTestDialog;
 
     private FrameLayout rootFrame;
     private P5BackgroundView bgView;
@@ -646,6 +648,10 @@ public class Launcher extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (motionTestDialog != null) {
+            motionTestDialog.dismiss();
+            motionTestDialog = null;
+        }
         hasPausedOnce = true;
         if (bgView != null) bgView.setHostResumed(false);
         stickDirX = 0;
@@ -1303,6 +1309,26 @@ public class Launcher extends Activity {
             addOptionRow(list, o);
             tagSubTabFrom(list, b, sub);
         }
+        int gamepadStart = list.getChildCount();
+        addActionRow(list,
+                t("Prueba de giroscopio", "Gyroscope Test"),
+                t("Comprueba sensores y ejes en tiempo real", "Check sensor readings and axes live"),
+                t("PROBAR", "TEST"),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        Option frame = findOption("NX_MOTION_FRAME");
+                        motionTestDialog = MotionTestDialog.show(Launcher.this,
+                                frame != null && "controller".equals(frame.values[frame.pick]),
+                                new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        motionTestDialog = null;
+                                    }
+                                });
+                    }
+                }, null, null, false);
+        tagSubTabFrom(list, gamepadStart, 1);
         tabLists[TAB_CONTROLS] = list;
         tabScrolls[TAB_CONTROLS] = scroll;
         scroll.addView(list);
